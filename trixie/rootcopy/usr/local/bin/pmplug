@@ -104,6 +104,14 @@ for DIR in etc opt usr; do
 done
 }
 
+do_not_bind() {
+grep -qo "^$1$" <<EOF
+usr/share/bug
+usr/share/doc
+usr/share/glib-2.0/schemas/gschemas.compiled
+EOF
+}
+
 create_new_dir_bind() {
 local REL_DIR="$1"
 local ITEM
@@ -114,6 +122,7 @@ do SUB_REL="$REL_DIR/${ITEM##*/}"
 	# skip empty
 	case "${ITEM##*/}" in .|..|'*'|'.*') continue ;; esac
 	[ -e "$ITEM" ] || [ -L "$ITEM" ] || continue
+	do_not_bind "$SUB_REL" && continue
 
 	# item is a link - create pmp.newlink
 	if [ -L "$ITEM" ]; then
