@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# pmplug script
+# pmplug script for hot-plug .squashfs modules with overlayfs
 # by gumanzoy https://github.com/PocketHandyBox
 
 if [ "`whoami`" != "root" ]; then
@@ -9,6 +9,17 @@ if [ "`whoami`" != "root" ]; then
 	echo "This script should be run as root"
 	exit 1
 fi
+
+export PATH="/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
+
+show_help() {
+echo "Usage:"
+echo "pmplug module1.squashfs [module2.squashfs]"
+echo "pmplug unplug [module1] [module2]"
+echo "pmplug unload"
+echo "pmplug reload"
+exit 1
+}
 
 mount_squashfs() {
 MODPTH="`realpath -e "$1"`"
@@ -62,8 +73,8 @@ rm -rf "$PWORKDIR"
 }
 
 mount_overlay() {
-mkdir -p "$PUPPERDIR" "$PWORKDIR"
 unmount_overlay
+[ -z "$(ls "$PIMGSDIR" 2>/dev/null)" ] && return 1
 for DIR in etc opt usr; do
 	LOWERDIR=""
 	for MOD in `ls "$PIMGSDIR"`; do
@@ -172,6 +183,22 @@ done < "$PMPCHNDIR"/pmp.overfile.bind
 done < "$PMPCHNDIR"/pmp.newlink
 }
 
+
+unplug_mod() {
+sync
+unmount_overlay
+for MOD in $MODS; do
+	[ -d "$PIMGSDIR/$MOD" ] || MOD="${MOD%.*}" # remove extension .squashfs
+	if [ -d "$PIMGSDIR/$MOD" ]; then
+		mountpoint -q "$PIMGSDIR/$MOD" && umount -d "$PIMGSDIR/$MOD"
+		rmdir "$PIMGSDIR/$MOD"
+	else
+		echo "Module: $MOD not found in $PIMGSDIR/"
+	fi
+done
+mount_overlay
+}
+
 unplug_all() {
 sync
 unmount_overlay
@@ -192,15 +219,37 @@ PUPPERDIR="$PMPCHNDIR"/upperdir
 PWORKDIR="$PMPCHNDIR"/workdir
 [ -d "$CHANGES"/filesystem ] && CHANGES="$CHANGES"/filesystem || CHANGES="$CHANGES"/upperdir
 
-if [ "$1" = unplug ]; then
-	unplug_all
+if [ "$(basename "$0")" = punplug ] || [ "$1" = unplug ]; then
+	[ "$1" = unplug ] && shift
+	if [ "$#" -gt 0 ]; then MODE=unplug_mod
+	else unplug_all; exit
+	fi
+fi
+
+if [ "$MODE" = unplug_mod ]; then
+	until [ "$#" -eq 0 ]; do
+		case "$1" in ""|-*) shift; continue ;;
+		*) MODS="$MODS $(basename -a $1 2>/dev/null | tr -d ' ' | uniq)"
+		shift ;; esac
+	done
+	MODS="`echo "$MODS" | tr -s ' '`"
+	[ -z "$MODS" -o "$MODS" = ' ' ] && show_help
+	unplug_mod
 	exit
 fi
 
-until [ "$#" -eq 0 ]; do
-	[ -f "$1" ] && mount_squashfs "$1"
-	shift
-done
+[ "$#" -eq 0 ] && show_help
+
+until [ "$#" -eq 0 ]; do case "$1" in
+	""|-h|--help) show_help ;;
+	-*) echo "Unknown option: $1"; show_help ;;
+	unload) unmount_overlay; exit ;;
+	reload) mount_overlay; exit ;;
+	*.*) if [ -f "$1" ]; then mount_squashfs "$1"; shift
+	else echo "File not found: $1"; show_help
+	fi ;;
+	*) echo "Unknown option: $1"; show_help ;;
+esac; done
 
 [ -z "$(ls "$PIMGSDIR" 2>/dev/null)" ] && exit
 
