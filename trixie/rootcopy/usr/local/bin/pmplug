@@ -12,6 +12,10 @@ fi
 
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
 
+# PMPFBL= set a limit on creating 'mount --bind' for files in the /usr directory
+# If the limit is exceeded - symbolic links will be used instead
+[ -n "$PMPFBL" ] || PMPFBL=20
+
 show_help() {
 echo "Usage:"
 echo "pmplug module1.squashfs [module2.squashfs]"
@@ -51,6 +55,11 @@ do
 	done
 	rm -f "$PMPCHNDIR/$LST"
 done
+
+if [ -f "$PMPCHNDIR"/pmp.file.link ]; then
+	xargs -r rm -f < "$PMPCHNDIR"/pmp.file.link
+	rm -f "$PMPCHNDIR"/pmp.file.link
+fi
 
 if [ -f "$PMPCHNDIR"/pmp.newlink ]; then
 	xargs -r rm -f < "$PMPCHNDIR"/pmp.newlink
@@ -176,6 +185,11 @@ for LST in pmp.dir.bind pmp.newdir.bind pmp.file.bind pmp.overfile.bind pmp.newl
 do [ -f "$PMPCHNDIR/$LST" ] && sort -u -o "$PMPCHNDIR/$LST" "$PMPCHNDIR/$LST"
 done
 
+if [ -f "$PMPCHNDIR"/pmp.file.bind ] && [ -n "$PMPFBL" ]; then
+	FBC="$(grep -c '.' "$PMPCHNDIR"/pmp.file.bind)"
+	[ "$FBC" -ge "$PMPFBL" ] && mv -f "$PMPCHNDIR"/pmp.file.bind "$PMPCHNDIR"/pmp.file.link
+fi
+
 [ -f "$PMPCHNDIR"/pmp.dir.bind ] && while IFS= read -r DIR; do
 	mountpoint -q "$DIR" && continue
 	[ -e "$DIR" ] && [ ! -d "$DIR" ] && continue
@@ -200,6 +214,11 @@ done < "$PMPCHNDIR"/pmp.file.bind
 	[ ! -f "$FILE" ] && continue
 	mount --bind "$PMPCHNDIR/$FILE" "$FILE"
 done < "$PMPCHNDIR"/pmp.overfile.bind
+
+[ -f "$PMPCHNDIR"/pmp.file.link ] && while IFS= read -r LINK; do
+	[ -e "$LINK" ] || [ -L "$LINK" ] && continue
+	ln -sf "${PMPCHNDIR}${LINK}" "$LINK"
+done < "$PMPCHNDIR"/pmp.file.link
 
 [ -f "$PMPCHNDIR"/pmp.newlink ] && while IFS= read -r LINK; do
 	[ -e "$LINK" ] || [ -L "$LINK" ] && continue
