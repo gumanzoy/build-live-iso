@@ -79,10 +79,11 @@ for DIR in etc opt usr; do
 	LOWERDIR=""
 	for MOD in `ls "$PIMGSDIR"`; do
 		[ -d "$PIMGSDIR/$MOD/$DIR" ] || continue
-		LOWERDIR="$PIMGSDIR/$MOD/$DIR"':'"$LOWERDIR"
+		if [ -z "$LOWERDIR" ]; then LOWERDIR="$PIMGSDIR/$MOD/$DIR"
+		else LOWERDIR="$PIMGSDIR/$MOD/$DIR"':'"$LOWERDIR"
+		fi
 	done
 	[ -n "$LOWERDIR" ] || continue
-	LOWERDIR="$LOWERDIR""/$DIR"
 	UPPERDIR="$PUPPERDIR/$DIR"
 	WORKDIR="$PWORKDIR/$DIR"
 	mkdir -p "$UPPERDIR" "$WORKDIR"
@@ -91,6 +92,13 @@ for DIR in etc opt usr; do
 		mount -t overlay -o lowerdir=$LOWERDIR,upperdir=$UPPERDIR,workdir=$WORKDIR pmp-"$DIR" "$PMPCHNDIR/$DIR" || return $?
 		mount_usr_binds
 	else
+		LOWERDIR="$LOWERDIR"':'"/$DIR"
+		if [ -n "$CEXUPD" ] && [ -d "$CEXUPD/$DIR" ]; then
+			LOWERDIR="$CEXUPD/$DIR"':'"$LOWERDIR"
+		fi
+		if [ -n "$CUPDIR" ] && [ -d "$CUPDIR/$DIR" ]; then
+			LOWERDIR="$CUPDIR/$DIR"':'"$LOWERDIR"
+		fi
 		mount -t overlay -o lowerdir=$LOWERDIR,upperdir=$UPPERDIR,workdir=$WORKDIR pmp-"$DIR" "/$DIR" || return $?
 	fi
 done
@@ -100,7 +108,8 @@ create_new_dir_bind() {
 local REL_DIR="$1"
 local ITEM
 local SUB_REL
-for ITEM in "$PIMGSDIR/$MOD/$REL_DIR"/* "$PIMGSDIR/$MOD/$REL_DIR"/.*
+#for ITEM in "$PIMGSDIR/$MOD/$REL_DIR"/* "$PIMGSDIR/$MOD/$REL_DIR"/.*
+for ITEM in "$PMPCHNDIR/$REL_DIR"/* "$PMPCHNDIR/$REL_DIR"/.*
 do SUB_REL="$REL_DIR/${ITEM##*/}"
 	# skip empty
 	case "${ITEM##*/}" in .|..|'*'|'.*') continue ;; esac
@@ -120,6 +129,10 @@ do SUB_REL="$REL_DIR/${ITEM##*/}"
 			# file not exist - create pmp.file.bind
 			echo "/$SUB_REL" >> "$PMPCHNDIR"/pmp.file.bind
 		elif [ -d "$(dirname "/$SUB_REL")" ]; then
+			# do not overwrite files created in changes/upperdir
+			[ -n "$CUPDIR" ] && [ -e "$CUPDIR/$SUB_REL" ] && continue
+			# do not overwrite files created in changes-exit/upperdir
+			[ -n "$CEXUPD" ] && [ -e "$CEXUPD/$SUB_REL" ] && continue
 			# file exist - create pmp.overfile.bind
 			echo "/$SUB_REL" >> "$PMPCHNDIR"/pmp.overfile.bind
 		fi
@@ -143,10 +156,12 @@ done
 }
 
 mount_usr_binds() {
-for MOD in `ls "$PIMGSDIR"`; do
-	[ -d "$PIMGSDIR/$MOD/usr" ] || continue
-	create_new_dir_bind "usr"
-done
+#for MOD in `ls "$PIMGSDIR"`; do
+#	[ -d "$PIMGSDIR/$MOD/usr" ] || continue
+#	create_new_dir_bind "usr"
+#done
+
+create_new_dir_bind "usr"
 
 for LST in pmp.dir.bind pmp.newdir.bind pmp.file.bind pmp.overfile.bind pmp.newlink
 do [ -f "$PMPCHNDIR/$LST" ] && sort -u -o "$PMPCHNDIR/$LST" "$PMPCHNDIR/$LST"
@@ -213,11 +228,13 @@ done
 export LIBMOUNT_FORCE_MOUNT2=always
 
 CHANGES="/mnt/live/memory/changes"
+IMAGES="/mnt/live/memory/images"
 PIMGSDIR="/mnt/live/memory/pimgs"
 PMPCHNDIR="$CHANGES"/pmp
 PUPPERDIR="$PMPCHNDIR"/upperdir
 PWORKDIR="$PMPCHNDIR"/workdir
-[ -d "$CHANGES"/filesystem ] && CHANGES="$CHANGES"/filesystem || CHANGES="$CHANGES"/upperdir
+[ -d "$CHANGES"/upperdir ] && CUPDIR="$CHANGES"/upperdir
+[ -d "$IMAGES"/changes-exit/upperdir ] && CEXUPD="$IMAGES"/changes-exit/upperdir
 
 if [ "$(basename "$0")" = punplug ] || [ "$1" = unplug ]; then
 	[ "$1" = unplug ] && shift
