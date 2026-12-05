@@ -26,64 +26,148 @@ exit 1
 }
 
 mount_squashfs() {
+local MODPTH MODNAME RET
 MODPTH="`realpath -e "$1"`"
 MODNAME="`basename "${1%.*}" | tr -d ' '`" # remove extension .squashfs
 
 mountpoint -q "$PIMGSDIR/$MODNAME" && return 0
 mkdir -p "$PIMGSDIR/$MODNAME"
 mount -o loop "$MODPTH" "$PIMGSDIR/$MODNAME"
-ret=$?
-[ $ret -eq 0 ] && return 0
+RET=$?
+[ "$RET" -eq 0 ] && return 0
 rmdir "$PIMGSDIR/$MODNAME"
-return $ret
+return $RET
 }
 
-unmount_overlay() {
+get_pmp_usr_proc_pids() {
+local FILE FILES DIR DIRS
+[ -z "$(ls "$PMPCHNDIR"/pmp.* 2>/dev/null)" ] && return 1
+cd "$PMPCHNDIR" 2>/dev/null || return 1
+
+for DIR in pmp.dir.bind pmp.newdir.bind
+do [ -s "$DIR" ] && DIRS="$DIRS -f $DIR"
+done
+
+for FILE in pmp.file.link pmp.file.bind pmp.overfile.bind pmp.newlink
+do [ -s "$FILE" ] && FILES="$FILES -f $FILE"
+done
+
+{ [ -n "$DIRS" ] && find /proc -maxdepth 3 -path '/proc/[0-9]*/cwd' -xtype d -printf '%p %l\n' 2>/dev/null | grep -F ${DIRS};
+[ -n "$FILES$DIRS" ] && find /proc -maxdepth 3 -path '/proc/[0-9]*/fd/*' -xtype f,d -printf '%p %l\n' 2>/dev/null | grep -F ${FILES} ${DIRS};
+[ -n "$FILES$DIRS" ] && grep -F -m1 -s ${FILES} ${DIRS} /proc/[0-9]*/maps | cut -d: -f1; } | cut -d/ -f3 | grep -vx "$$" | sort -u
+cd - >/dev/null
+}
+
+get_dir_proc_pids() {
+local DIR="$1"
+local FILES
+if [ "$(basename "$DIR" 2>/dev/null)" = 'usr' ]; then
+	FILES="$(find "$PUPPERDIR/$DIR" -mindepth 1 -maxdepth 3 -xdev -type f,d 2>/dev/null | tr -s '/' | sed "s@^$PUPPERDIR@@" | tr '\n' '|')"
+else
+	FILES="$(find "$PIMGSDIR"/*/"$DIR" "$PUPPERDIR/$DIR" -mindepth 1 -maxdepth 3 -xdev -type f,d 2>/dev/null | tr -s '/' | sed "s@^$PIMGSDIR/[^/]*@@;s@^$PUPPERDIR@@" | tr '\n' '|')"
+fi
+FILES="${FILES%|}"
+[ -n "$FILES" ] || return 1
+{ find /proc -maxdepth 3 \( -path '/proc/[0-9]*/fd/*' -o -path '/proc/[0-9]*/cwd' \) -xtype f,d -printf '%p %l\n' 2>/dev/null | grep -E "$FILES";
+grep -E -m1 -os "$FILES" /proc/[0-9]*/maps | cut -d: -f1; } | cut -d/ -f3 | grep -vx "$$" | sort -u
+}
+
+kill_mnt() {
+local MNT="$1"
+local PIDS NUM
+if [ "$(basename "$MNT" 2>/dev/null)" = 'usr' ]; then
+	PIDS="$({ get_pmp_usr_proc_pids; get_dir_proc_pids "$MNT"; } | sort -u)"
+else
+	PIDS="$(get_dir_proc_pids "$MNT")"
+fi
+[ -n "$PIDS" ] || return 1
+for NUM in 1 2 3; do
+	kill -TERM ${PIDS} 2>/dev/null
+	sleep 0.5
+	sync
+	umount "$MNT" 2>/dev/null && return 0
+	sleep 0.5
+done
+for NUM in 1 2 3; do
+	kill -KILL ${PIDS} 2>/dev/null
+	sleep 0.5
+	sync
+	umount "$MNT" 2>/dev/null && return 0
+	sleep 0.5
+done
+return 1
+}
+
+unmount_binds() {
+local LST
+[ -z "$(ls "$PMPCHNDIR"/pmp.* 2>/dev/null)" ] && return 100
 for LST in pmp.file.bind pmp.overfile.bind pmp.newdir.bind pmp.dir.bind
 do
 	[ -f "$PMPCHNDIR/$LST" ] || continue
 	tac "$PMPCHNDIR/$LST" | while IFS= read -r LINE; do
 		[ -z "$LINE" ] && continue
 		if mountpoint -q "$LINE"; then
-			umount "$LINE" 2>/dev/null || { sync; umount -l "$LINE"; }
+			umount "$LINE" 2>/dev/null || return 1
 		fi
 		if [ "$LST" = "pmp.file.bind" ]; then
 			mountpoint -q "$LINE" || rm -f "$LINE"
 		elif [ "$LST" = "pmp.newdir.bind" ]; then
 			mountpoint -q "$LINE" || rmdir "$LINE" 2> /dev/null
 		fi
+		true
 	done
-	rm -f "$PMPCHNDIR/$LST"
+	[ $? -ne 0 ] && return 1
 done
+}
 
-if [ -f "$PMPCHNDIR"/pmp.file.link ]; then
-	xargs -r rm -f < "$PMPCHNDIR"/pmp.file.link
-	rm -f "$PMPCHNDIR"/pmp.file.link
+unmount_overlay() {
+local PIDS OK SIG NUM MNT
+mountpoint -q "$PMPCHNDIR/usr" && { unmount_binds; OK=$?; } || OK=0
+if [ "$OK" -ne 0 ] && [ "$OK" -ne 100 ]; then
+	PIDS="$({ get_pmp_usr_proc_pids; get_dir_proc_pids "/usr"; } | sort -u)"
+	[ -n "$PIDS" ] || unmount_overlay_fail "$PMPCHNDIR/usr"
+	OK=0
+	for SIG in TERM KILL; do
+		for NUM in 1 2 3; do
+			kill -$SIG ${PIDS} 2>/dev/null
+			sleep 0.5
+			sync
+			unmount_binds && { OK=1; break 2; }
+			sleep 0.5
+		done
+	done
+	[ "$OK" -eq 1 ] || unmount_overlay_fail "$PMPCHNDIR/usr"
 fi
-
-if [ -f "$PMPCHNDIR"/pmp.newlink ]; then
-	xargs -r rm -f < "$PMPCHNDIR"/pmp.newlink
-	rm -f "$PMPCHNDIR"/pmp.newlink
-fi
+[ -f "$PMPCHNDIR"/pmp.file.link ] && xargs -r rm -f < "$PMPCHNDIR"/pmp.file.link
+[ -f "$PMPCHNDIR"/pmp.newlink ] && xargs -r rm -f < "$PMPCHNDIR"/pmp.newlink
 
 for MNT in /etc /opt "$PMPCHNDIR/usr"; do
 	if mountpoint -q "$MNT"; then
-		umount "$MNT" 2> /dev/null || { sync; umount -l "$MNT"; }
+		umount "$MNT" 2>/dev/null || kill_mnt "$MNT" || unmount_overlay_fail "$MNT"
 	fi
 done
 sync
+
 if [ -d "$PUPPERDIR" ]; then cd "$PUPPERDIR"
 	find . -type d -exec mkdir -p "/{}" \;
-	find . \( -type f -o -type l \) -exec mv -f "{}" /"{}" \; 2> /dev/null
+	find . -type f,l -exec mv -f "{}" /"{}" \; 2> /dev/null
 	cd /
 fi
-sync
+rm -f "$PMPCHNDIR"/pmp.*.bind "$PMPCHNDIR"/pmp.*link
 rm -rf "$PWORKDIR"
+sync
+}
+
+unmount_overlay_fail() {
+echo "Error. Unmount overlay $1 failed!"
+echo "Reboot is required"
+exit 1
 }
 
 mount_overlay() {
+local DIR MOD LOWERDIR UPPERDIR WORKDIR
 unmount_overlay
-[ -z "$(ls "$PIMGSDIR" 2>/dev/null)" ] && return 1
+[ -z "$(ls "$PIMGSDIR" 2>/dev/null)" ] && mount_overlay_fail "$PIMGSDIR/ is empty"
 for DIR in etc opt usr; do
 	LOWERDIR=""
 	for MOD in `ls "$PIMGSDIR"`; do
@@ -98,7 +182,7 @@ for DIR in etc opt usr; do
 	mkdir -p "$UPPERDIR" "$WORKDIR"
 	if [ "$DIR" = "usr" ]; then
 		mkdir -p "$PMPCHNDIR/$DIR"
-		mount -t overlay -o lowerdir=$LOWERDIR,upperdir=$UPPERDIR,workdir=$WORKDIR pmp-"$DIR" "$PMPCHNDIR/$DIR" || return $?
+		mount -t overlay -o lowerdir=$LOWERDIR,upperdir=$UPPERDIR,workdir=$WORKDIR pmp-"$DIR" "$PMPCHNDIR/$DIR" || mount_overlay_fail "$PMPCHNDIR/$DIR"
 		mount_usr_binds
 	else
 		LOWERDIR="$LOWERDIR"':'"/$DIR"
@@ -108,13 +192,19 @@ for DIR in etc opt usr; do
 		if [ -n "$CUPDIR" ] && [ -d "$CUPDIR/$DIR" ]; then
 			LOWERDIR="$CUPDIR/$DIR"':'"$LOWERDIR"
 		fi
-		mount -t overlay -o lowerdir=$LOWERDIR,upperdir=$UPPERDIR,workdir=$WORKDIR pmp-"$DIR" "/$DIR" || return $?
+		mount -t overlay -o lowerdir=$LOWERDIR,upperdir=$UPPERDIR,workdir=$WORKDIR pmp-"$DIR" "/$DIR" || mount_overlay_fail "/$DIR"
 	fi
 done
 }
 
+mount_overlay_fail() {
+echo "Error. Mount overlay failed!"
+echo "$1"
+exit 1
+}
+
 do_not_bind() {
-grep -qo "^$1$" <<EOF
+grep -xq "$1" <<EOF
 usr/share/bug
 usr/share/doc
 usr/share/glib-2.0/schemas/gschemas.compiled
@@ -123,8 +213,7 @@ EOF
 
 create_new_dir_bind() {
 local REL_DIR="$1"
-local ITEM
-local SUB_REL
+local ITEM SUB_REL
 #for ITEM in "$PIMGSDIR/$MOD/$REL_DIR"/* "$PIMGSDIR/$MOD/$REL_DIR"/.*
 for ITEM in "$PMPCHNDIR/$REL_DIR"/* "$PMPCHNDIR/$REL_DIR"/.*
 do SUB_REL="$REL_DIR/${ITEM##*/}"
@@ -174,6 +263,7 @@ done
 }
 
 mount_usr_binds() {
+local LST FBC
 #for MOD in `ls "$PIMGSDIR"`; do
 #	[ -d "$PIMGSDIR/$MOD/usr" ] || continue
 #	create_new_dir_bind "usr"
@@ -228,6 +318,7 @@ done < "$PMPCHNDIR"/pmp.newlink
 
 
 unplug_mod() {
+local MOD
 sync
 unmount_overlay
 for MOD in $MODS; do
@@ -243,6 +334,7 @@ mount_overlay
 }
 
 unplug_all() {
+local MOD
 sync
 unmount_overlay
 rm -rf "$PUPPERDIR"
