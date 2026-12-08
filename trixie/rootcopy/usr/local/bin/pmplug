@@ -118,6 +118,7 @@ do
 	done
 	[ $? -ne 0 ] && return 1
 done
+return 0
 }
 
 unmount_overlay() {
@@ -205,9 +206,13 @@ exit 1
 
 do_not_bind() {
 grep -xq "$1" <<EOF
+usr/lib/modules
+usr/share/applications/mimeinfo.cache
 usr/share/bug
 usr/share/doc
 usr/share/glib-2.0/schemas/gschemas.compiled
+usr/share/icons/hicolor/icon-theme.cache
+usr/share/mime
 EOF
 }
 
@@ -270,6 +275,7 @@ local LST FBC
 #done
 
 create_new_dir_bind "usr"
+[ -d "$PMPCHNDIR"/usr/share/mime/packages ] && create_new_dir_bind "usr/share/mime/packages"
 
 for LST in pmp.dir.bind pmp.newdir.bind pmp.file.bind pmp.overfile.bind pmp.newlink
 do [ -f "$PMPCHNDIR/$LST" ] && sort -u -o "$PMPCHNDIR/$LST" "$PMPCHNDIR/$LST"
@@ -316,6 +322,44 @@ done < "$PMPCHNDIR"/pmp.file.link
 done < "$PMPCHNDIR"/pmp.newlink
 }
 
+upd_cache_dir() {
+local DIR="$1"
+local MOD
+for MOD in $(ls "$PIMGSDIR" 2>/dev/null); do
+	[ -n "$(ls "$PIMGSDIR/${MOD}${DIR}" 2>/dev/null)" ] && break
+done
+[ $? -ne 0 ] && return 0
+case "$DIR" in
+	/usr/share/mime)
+		update-mime-database "$DIR"
+	;;
+	/usr/share/icons/hicolor)
+		gtk-update-icon-cache --force --index-only --quiet "$DIR"
+	;;
+	/usr/share/applications)
+		update-desktop-database --quiet
+		# Workaround to update the menu: create empty
+		# .desktop file and remove it directly
+		touch /usr/share/applications/"$$".desktop && \
+		rm -f /usr/share/applications/"$$".desktop
+	;;
+	/usr/share/glib-2.0/schemas)
+		/usr/lib/${ARCH}-linux-gnu/glib-2.0/glib-compile-schemas "$DIR"
+	;;
+esac
+}
+
+update_caches() {
+local DIR
+[ -z "$(ls "$PIMGSDIR" 2>/dev/null)" ] && return 0
+while IFS= read -r DIR; do upd_cache_dir "$DIR"
+done <<EOF
+/usr/share/mime
+/usr/share/icons/hicolor
+/usr/share/applications
+/usr/share/glib-2.0/schemas
+EOF
+}
 
 unplug_mod() {
 local MOD
@@ -338,6 +382,7 @@ local MOD
 sync
 unmount_overlay
 rm -rf "$PUPPERDIR"
+update_caches
 for MOD in $(ls "$PIMGSDIR" 2>/dev/null); do
 	mountpoint -q "$PIMGSDIR/$MOD" && umount -d "$PIMGSDIR/$MOD"
 	rmdir "$PIMGSDIR/$MOD"
@@ -346,6 +391,8 @@ done
 
 # Fix for 'mount -t overlay' with util-linux >=2.39
 export LIBMOUNT_FORCE_MOUNT2=always
+
+[ "$(uname -m)" = "i686" ] && ARCH="i386" || ARCH="$(uname -m)"
 
 CHANGES="/mnt/live/memory/changes"
 IMAGES="/mnt/live/memory/images"
@@ -380,8 +427,8 @@ fi
 until [ "$#" -eq 0 ]; do case "$1" in
 	""|-h|--help) show_help ;;
 	-*) echo "Unknown option: $1"; show_help ;;
-	unload) unmount_overlay; exit ;;
-	reload) mount_overlay; exit ;;
+	unload) unmount_overlay; update_caches; exit ;;
+	reload) mount_overlay; update_caches; exit ;;
 	*.*) if [ -f "$1" ]; then mount_squashfs "$1"; shift
 	else echo "File not found: $1"; show_help
 	fi ;;
@@ -391,3 +438,4 @@ esac; done
 [ -z "$(ls "$PIMGSDIR" 2>/dev/null)" ] && exit
 
 mount_overlay
+update_caches
