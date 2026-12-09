@@ -28,14 +28,15 @@ exit 1
 mount_squashfs() {
 local MODPTH MODNAME RET
 MODPTH="`realpath -e "$1"`"
-MODNAME="`basename "${1%.*}" | tr -d ' '`" # remove extension .squashfs
-
+# remove extension .squashfs and leading dot(s)
+MODNAME="`basename "${1%.*}" | tr -d ' ' | sed 's/^\.*//'`"
+[ -n "$MODNAME" ] || return 1
 mountpoint -q "$PIMGSDIR/$MODNAME" && return 0
 mkdir -p "$PIMGSDIR/$MODNAME"
 mount -o loop "$MODPTH" "$PIMGSDIR/$MODNAME"
 RET=$?
 [ "$RET" -eq 0 ] && return 0
-rmdir "$PIMGSDIR/$MODNAME"
+rmdir "$PIMGSDIR/$MODNAME" 2>/dev/null
 return $RET
 }
 
@@ -112,7 +113,7 @@ do
 		if [ "$LST" = "pmp.file.bind" ]; then
 			mountpoint -q "$LINE" || rm -f "$LINE"
 		elif [ "$LST" = "pmp.newdir.bind" ]; then
-			mountpoint -q "$LINE" || rmdir "$LINE" 2> /dev/null
+			mountpoint -q "$LINE" || rmdir "$LINE" 2>/dev/null
 		fi
 		true
 	done
@@ -151,7 +152,7 @@ sync
 
 if [ -d "$PUPPERDIR" ]; then cd "$PUPPERDIR"
 	find . -type d -exec mkdir -p "/{}" \;
-	find . -type f,l -exec mv -f "{}" /"{}" \; 2> /dev/null
+	find . -type f,l -exec mv -f "{}" /"{}" \; 2>/dev/null
 	cd /
 fi
 rm -f "$PMPCHNDIR"/pmp.*.bind "$PMPCHNDIR"/pmp.*link
@@ -166,12 +167,24 @@ exit 1
 }
 
 mount_overlay() {
-local DIR MOD LOWERDIR UPPERDIR WORKDIR
+local DIR MOD MODS EXCL LOWERDIR UPPERDIR WORKDIR
 unmount_overlay
 [ -z "$(ls "$PIMGSDIR" 2>/dev/null)" ] && mount_overlay_fail "$PIMGSDIR/ is empty"
+if [ "$MODE" = unplug_mod ]; then
+	EXCL="$(echo "$MODSX" | tr ' ' '|')"
+	MODS="$(ls "$PIMGSDIR" 2>/dev/null | grep -E -xv "$EXCL")"
+	if [ -z "$MODS" ]; then
+		echo "No module left to mount"
+		rm -rf "$PUPPERDIR"
+		rmdir "$PMPCHNDIR/usr" 2>/dev/null
+		return 0
+	fi
+else
+	MODS="$(ls "$PIMGSDIR" 2>/dev/null)"
+fi
 for DIR in etc opt usr; do
 	LOWERDIR=""
-	for MOD in `ls "$PIMGSDIR"`; do
+	for MOD in ${MODS}; do
 		[ -d "$PIMGSDIR/$MOD/$DIR" ] || continue
 		if [ -z "$LOWERDIR" ]; then LOWERDIR="$PIMGSDIR/$MOD/$DIR"
 		else LOWERDIR="$PIMGSDIR/$MOD/$DIR"':'"$LOWERDIR"
@@ -222,7 +235,6 @@ EOF
 create_new_dir_bind() {
 local REL_DIR="$1"
 local ITEM SUB_REL
-#for ITEM in "$PIMGSDIR/$MOD/$REL_DIR"/* "$PIMGSDIR/$MOD/$REL_DIR"/.*
 for ITEM in "$PMPCHNDIR/$REL_DIR"/* "$PMPCHNDIR/$REL_DIR"/.*
 do SUB_REL="$REL_DIR/${ITEM##*/}"
 	# skip empty
@@ -272,10 +284,6 @@ done
 
 mount_usr_binds() {
 local LST FBC
-#for MOD in `ls "$PIMGSDIR"`; do
-#	[ -d "$PIMGSDIR/$MOD/usr" ] || continue
-#	create_new_dir_bind "usr"
-#done
 
 create_new_dir_bind "usr"
 [ -d "$PMPCHNDIR"/usr/share/mime/packages ] && create_new_dir_bind "usr/share/mime/packages"
@@ -378,17 +386,12 @@ EOF
 unplug_mod() {
 local MOD
 sync
-unmount_overlay
-for MOD in $MODS; do
-	[ -d "$PIMGSDIR/$MOD" ] || MOD="${MOD%.*}" # remove extension .squashfs
-	if [ -d "$PIMGSDIR/$MOD" ]; then
-		mountpoint -q "$PIMGSDIR/$MOD" && umount -d "$PIMGSDIR/$MOD"
-		rmdir "$PIMGSDIR/$MOD"
-	else
-		echo "Module: $MOD not found in $PIMGSDIR/"
-	fi
-done
 mount_overlay
+update_caches
+for MOD in ${MODSX}; do
+	mountpoint -q "$PIMGSDIR/$MOD" && umount -d "$PIMGSDIR/$MOD"
+	rmdir "$PIMGSDIR/$MOD" 2>/dev/null
+done
 }
 
 unplug_all() {
@@ -396,10 +399,11 @@ local MOD
 sync
 unmount_overlay
 rm -rf "$PUPPERDIR"
+rmdir "$PMPCHNDIR/usr" 2>/dev/null
 update_caches
 for MOD in $(ls "$PIMGSDIR" 2>/dev/null); do
 	mountpoint -q "$PIMGSDIR/$MOD" && umount -d "$PIMGSDIR/$MOD"
-	rmdir "$PIMGSDIR/$MOD"
+	rmdir "$PIMGSDIR/$MOD" 2>/dev/null
 done
 }
 
@@ -425,13 +429,24 @@ if [ "$(basename "$0")" = punplug ] || [ "$1" = unplug ]; then
 fi
 
 if [ "$MODE" = unplug_mod ]; then
+	MODSX=""
+	MODS=""
 	until [ "$#" -eq 0 ]; do
 		case "$1" in ""|-*) shift; continue ;;
-		*) MODS="$MODS $(basename -a $1 2>/dev/null | tr -d ' ' | uniq)"
+		*) MODS="$MODS $(basename -a $1 2>/dev/null | tr -d ' ' | sed 's/^\.*//' | uniq)"
 		shift ;; esac
 	done
 	MODS="`echo "$MODS" | tr -s ' '`"
 	[ -z "$MODS" -o "$MODS" = ' ' ] && show_help
+	for MOD in ${MODS}; do
+		[ -d "$PIMGSDIR/$MOD" ] || MOD="${MOD%.*}" # remove extension .squashfs
+		if [ -d "$PIMGSDIR/$MOD" ]; then MODSX="$MODSX $MOD"
+		else echo "Module: $MOD not found in $PIMGSDIR/"
+		fi
+	done
+	MODSX="`echo "$MODSX" | tr -s ' '`"
+	MODSX="${MODSX# }" # remove leading space
+	[ -z "$MODSX" -o "$MODSX" = ' ' ] && show_help
 	unplug_mod
 	exit
 fi
