@@ -207,6 +207,9 @@ exit 1
 do_not_bind() {
 grep -xq "$1" <<EOF
 usr/lib/modules
+usr/lib/${ARCH}-linux-gnu/gio/modules/giomodule.cache
+usr/lib/${ARCH}-linux-gnu/gtk-2.0/2.10.0/immodules.cache
+usr/lib/${ARCH}-linux-gnu/gtk-3.0/3.0.0/immodules.cache
 usr/share/applications/mimeinfo.cache
 usr/share/bug
 usr/share/doc
@@ -340,11 +343,19 @@ case "$DIR" in
 		update-desktop-database --quiet
 		# Workaround to update the menu: create empty
 		# .desktop file and remove it directly
-		touch /usr/share/applications/"$$".desktop && \
-		rm -f /usr/share/applications/"$$".desktop
+		touch "$DIR"/"$$".desktop && rm -f "$DIR"/"$$".desktop
 	;;
 	/usr/share/glib-2.0/schemas)
 		/usr/lib/${ARCH}-linux-gnu/glib-2.0/glib-compile-schemas "$DIR"
+	;;
+	/usr/lib/${ARCH}-linux-gnu/gio/modules)
+		/usr/lib/${ARCH}-linux-gnu/glib-2.0/gio-querymodules "$DIR"
+	;;
+	/usr/lib/${ARCH}-linux-gnu/gtk-2.0/2.10.0/immodules)
+		/usr/lib/${ARCH}-linux-gnu/libgtk2.0-0/gtk-query-immodules-2.0 --update-cache
+	;;
+	/usr/lib/${ARCH}-linux-gnu/gtk-3.0/3.0.0/immodules)
+		/usr/lib/${ARCH}-linux-gnu/libgtk-3-0/gtk-query-immodules-3.0 --update-cache
 	;;
 esac
 }
@@ -354,6 +365,9 @@ local DIR
 [ -z "$(ls "$PIMGSDIR" 2>/dev/null)" ] && return 0
 while IFS= read -r DIR; do upd_cache_dir "$DIR"
 done <<EOF
+/usr/lib/${ARCH}-linux-gnu/gio/modules
+/usr/lib/${ARCH}-linux-gnu/gtk-2.0/2.10.0/immodules
+/usr/lib/${ARCH}-linux-gnu/gtk-3.0/3.0.0/immodules
 /usr/share/mime
 /usr/share/icons/hicolor
 /usr/share/applications
