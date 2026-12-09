@@ -27,9 +27,9 @@ exit 1
 
 mount_squashfs() {
 local MODPTH MODNAME RET
-MODPTH="`realpath -e "$1"`"
+MODPTH="$(realpath -e "$1")"
 # remove extension .squashfs and leading dot(s)
-MODNAME="`basename "${1%.*}" | tr -d ' ' | sed 's/^\.*//'`"
+MODNAME="$(basename "${1%.*}" | tr -d ' ' | sed 's/^\.*//')"
 [ -n "$MODNAME" ] || return 1
 mountpoint -q "$PIMGSDIR/$MODNAME" && return 0
 mkdir -p "$PIMGSDIR/$MODNAME"
@@ -38,6 +38,15 @@ RET=$?
 [ "$RET" -eq 0 ] && return 0
 rmdir "$PIMGSDIR/$MODNAME" 2>/dev/null
 return $RET
+}
+
+find_extra_dir() {
+local DIRS
+DIRS="bin|boot|dev|etc|home|lib|lib64|media|mnt|opt|proc|root|run|sbin|srv|sys|tmp|usr|var"
+[ -z "$(ls "$PIMGSDIR" 2>/dev/null)" ] && return 1
+cd "$PIMGSDIR" 2>/dev/null || return 1
+find * -mindepth 1 -maxdepth 1 -type d 2>/dev/null | cut -d/ -f2 | grep -E -xv "$DIRS" | sort -u
+cd - >/dev/null
 }
 
 get_pmp_usr_proc_pids() {
@@ -123,7 +132,7 @@ return 0
 }
 
 unmount_overlay() {
-local PIDS OK SIG NUM MNT
+local PIDS OK SIG NUM MNT DIR
 mountpoint -q "$PMPCHNDIR/usr" && { unmount_binds; OK=$?; } || OK=0
 if [ "$OK" -ne 0 ] && [ "$OK" -ne 100 ]; then
 	PIDS="$({ get_pmp_usr_proc_pids; get_dir_proc_pids "/usr"; } | sort -u)"
@@ -148,6 +157,12 @@ for MNT in /etc /opt "$PMPCHNDIR/usr"; do
 		umount "$MNT" 2>/dev/null || kill_mnt "$MNT" || unmount_overlay_fail "$MNT"
 	fi
 done
+[ -z "$EXTDIR" ] && EXTDIR="$(find_extra_dir)"
+if [ -n "$EXTDIR" ]; then for DIR in ${EXTDIR}; do
+	if mountpoint -q "/$DIR"; then
+		umount "/$DIR" 2>/dev/null || kill_mnt "/$DIR" || unmount_overlay_fail "/$DIR"
+	fi
+done; fi
 sync
 
 if [ -d "$PUPPERDIR" ]; then cd "$PUPPERDIR"
@@ -155,6 +170,11 @@ if [ -d "$PUPPERDIR" ]; then cd "$PUPPERDIR"
 	find . -type f,l -exec mv -f "{}" /"{}" \; 2>/dev/null
 	cd /
 fi
+if [ -n "$EXTDIR" ]; then for DIR in ${EXTDIR}; do
+	if [ -z "$(ls -A "/$DIR" 2>/dev/null)" ]; then
+		mountpoint -q "/$DIR" || rmdir "/$DIR" 2>/dev/null
+	fi
+done; fi
 rm -f "$PMPCHNDIR"/pmp.*.bind "$PMPCHNDIR"/pmp.*link
 rm -rf "$PWORKDIR"
 sync
@@ -182,7 +202,8 @@ if [ "$MODE" = unplug_mod ]; then
 else
 	MODS="$(ls "$PIMGSDIR" 2>/dev/null)"
 fi
-for DIR in etc opt usr; do
+[ -z "$EXTDIR" ] && EXTDIR="$(find_extra_dir)"
+for DIR in etc opt usr ${EXTDIR}; do
 	LOWERDIR=""
 	for MOD in ${MODS}; do
 		[ -d "$PIMGSDIR/$MOD/$DIR" ] || continue
@@ -206,6 +227,7 @@ for DIR in etc opt usr; do
 		if [ -n "$CUPDIR" ] && [ -d "$CUPDIR/$DIR" ]; then
 			LOWERDIR="$CUPDIR/$DIR"':'"$LOWERDIR"
 		fi
+		[ "$DIR" != "etc" -a "$DIR" != "opt" ] && mkdir -p "/$DIR"
 		mount -t overlay -o lowerdir=$LOWERDIR,upperdir=$UPPERDIR,workdir=$WORKDIR pmp-"$DIR" "/$DIR" || mount_overlay_fail "/$DIR"
 	fi
 done
@@ -436,7 +458,7 @@ if [ "$MODE" = unplug_mod ]; then
 		*) MODS="$MODS $(basename -a $1 2>/dev/null | tr -d ' ' | sed 's/^\.*//' | uniq)"
 		shift ;; esac
 	done
-	MODS="`echo "$MODS" | tr -s ' '`"
+	MODS="$(echo "$MODS" | tr -s ' ')"
 	[ -z "$MODS" -o "$MODS" = ' ' ] && show_help
 	for MOD in ${MODS}; do
 		[ -d "$PIMGSDIR/$MOD" ] || MOD="${MOD%.*}" # remove extension .squashfs
@@ -444,7 +466,7 @@ if [ "$MODE" = unplug_mod ]; then
 		else echo "Module: $MOD not found in $PIMGSDIR/"
 		fi
 	done
-	MODSX="`echo "$MODSX" | tr -s ' '`"
+	MODSX="$(echo "$MODSX" | tr -s ' ')"
 	MODSX="${MODSX# }" # remove leading space
 	[ -z "$MODSX" -o "$MODSX" = ' ' ] && show_help
 	unplug_mod
