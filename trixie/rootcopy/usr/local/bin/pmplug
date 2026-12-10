@@ -19,6 +19,7 @@ export PATH="/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
 show_help() {
 echo "Usage:"
 echo "pmplug module1.squashfs [module2.squashfs]"
+echo "pmplug toram module1.squashfs [module2.squashfs]"
 echo "pmplug unplug [module1] [module2]"
 echo "pmplug unload"
 echo "pmplug reload"
@@ -32,11 +33,31 @@ MODPTH="$(realpath -e "$1")"
 MODNAME="$(basename "${1%.*}" | tr -d ' ' | sed 's/^\.*//')"
 [ -n "$MODNAME" ] || return 1
 mountpoint -q "$PIMGSDIR/$MODNAME" && return 0
+if [ "$MODE" = toram ]; then
+	cpmod2ram "$MODPTH" "$MODNAME"
+	[ $? -eq 0 ] && MODPTH="$COPY2RAM/$MODNAME".squashfs
+fi
 mkdir -p "$PIMGSDIR/$MODNAME"
 mount -o loop "$MODPTH" "$PIMGSDIR/$MODNAME"
 RET=$?
 [ "$RET" -eq 0 ] && return 0
 rmdir "$PIMGSDIR/$MODNAME" 2>/dev/null
+return $RET
+}
+
+cpmod2ram() {
+local MODPTH="$1"
+local MODNAME="$2"
+local RAMFREE MODSIZE RET
+[ -f "$MODPTH" ] || return 1
+[ -e "$COPY2RAM/$MODNAME".squashfs ] && return 1
+RAMFREE=$(df -k --output=avail "$COPY2RAM" 2>/dev/null | tail -1 | tr -d ' ')
+MODSIZE=$(du -cs --apparent-size "$MODPTH" 2>/dev/null | tail -1 | cut -f1)
+[ "$MODSIZE" -lt "$RAMFREE" ] || return 1
+cp "$MODPTH" "$COPY2RAM/$MODNAME".squashfs 2>/dev/null
+RET=$?
+[ "$RET" -eq 0 ] && return 0
+rm -f "$COPY2RAM/$MODNAME".squashfs
 return $RET
 }
 
@@ -403,14 +424,26 @@ done <<EOF
 EOF
 }
 
+unmount_mod() {
+local MOD="$1"
+local DEVLOOP MODPTHRAM
+mountpoint -q "$PIMGSDIR/$MOD" || return 0
+DEVLOOP="$(findmnt -k -f -n --raw -t squashfs -o SOURCE -M "$PIMGSDIR/$MOD")"
+MODPTHRAM="$(losetup -n --raw -O BACK-FILE -l "$DEVLOOP" 2>/dev/null | grep "^$COPY2RAM")"
+umount -d "$PIMGSDIR/$MOD"
+rmdir "$PIMGSDIR/$MOD" 2>/dev/null
+[ -z "$MODPTHRAM" ] && return 0
+losetup -n --raw -O BACK-FILE -l | grep -xq "$MODPTHRAM" && return 1
+rm -f "$MODPTHRAM"
+}
+
 unplug_mod() {
 local MOD
 sync
 mount_overlay
 update_caches
-for MOD in ${MODSX}; do
-	mountpoint -q "$PIMGSDIR/$MOD" && umount -d "$PIMGSDIR/$MOD"
-	rmdir "$PIMGSDIR/$MOD" 2>/dev/null
+for MOD in ${MODSX}
+do unmount_mod "$MOD"
 done
 }
 
@@ -421,10 +454,13 @@ unmount_overlay
 rm -rf "$PUPPERDIR"
 rmdir "$PMPCHNDIR/usr" 2>/dev/null
 update_caches
-for MOD in $(ls "$PIMGSDIR" 2>/dev/null); do
-	mountpoint -q "$PIMGSDIR/$MOD" && umount -d "$PIMGSDIR/$MOD"
-	rmdir "$PIMGSDIR/$MOD" 2>/dev/null
+for MOD in $(ls "$PIMGSDIR" 2>/dev/null)
+do unmount_mod "$MOD"
 done
+}
+
+chk_tmpfs() {
+findmnt -k -n --raw --pseudo --uniq -O rw -t tmpfs --target "$1" >/dev/null
 }
 
 # Fix for 'mount -t overlay' with util-linux >=2.39
@@ -434,6 +470,7 @@ export LIBMOUNT_FORCE_MOUNT2=always
 
 CHANGES="/mnt/live/memory/changes"
 IMAGES="/mnt/live/memory/images"
+COPY2RAM="/mnt/live/memory/copy2ram"
 PIMGSDIR="/mnt/live/memory/pimgs"
 PMPCHNDIR="$CHANGES"/pmp
 PUPPERDIR="$PMPCHNDIR"/upperdir
@@ -469,6 +506,11 @@ if [ "$MODE" = unplug_mod ]; then
 	[ -z "$MODSX" -o "$MODSX" = ' ' ] && show_help
 	unplug_mod
 	exit
+fi
+
+if [ "$1" = toram ]; then
+	shift
+	chk_tmpfs "$COPY2RAM" && MODE=toram
 fi
 
 [ "$#" -eq 0 ] && show_help
