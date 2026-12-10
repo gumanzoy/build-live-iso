@@ -218,7 +218,8 @@ for DIR in etc opt usr ${EXTDIR}; do
 	if [ "$DIR" = "usr" ]; then
 		mkdir -p "$PMPCHNDIR/$DIR"
 		mount -t overlay -o lowerdir=$LOWERDIR,upperdir=$UPPERDIR,workdir=$WORKDIR pmp-"$DIR" "$PMPCHNDIR/$DIR" || mount_overlay_fail "$PMPCHNDIR/$DIR"
-		mount_usr_binds
+		create_new_dir_bind "$DIR"
+		[ -d "$PMPCHNDIR/$DIR"/share/mime/packages ] && create_new_dir_bind "$DIR/share/mime/packages"
 	else
 		LOWERDIR="$LOWERDIR"':'"/$DIR"
 		if [ -n "$CEXUPD" ] && [ -d "$CEXUPD/$DIR" ]; then
@@ -231,6 +232,7 @@ for DIR in etc opt usr ${EXTDIR}; do
 		mount -t overlay -o lowerdir=$LOWERDIR,upperdir=$UPPERDIR,workdir=$WORKDIR pmp-"$DIR" "/$DIR" || mount_overlay_fail "/$DIR"
 	fi
 done
+mount_binds
 }
 
 mount_overlay_fail() {
@@ -304,12 +306,8 @@ do SUB_REL="$REL_DIR/${ITEM##*/}"
 done
 }
 
-mount_usr_binds() {
+mount_binds() {
 local LST FBC
-
-create_new_dir_bind "usr"
-[ -d "$PMPCHNDIR"/usr/share/mime/packages ] && create_new_dir_bind "usr/share/mime/packages"
-
 for LST in pmp.dir.bind pmp.newdir.bind pmp.file.bind pmp.overfile.bind pmp.newlink
 do [ -f "$PMPCHNDIR/$LST" ] && sort -u -o "$PMPCHNDIR/$LST" "$PMPCHNDIR/$LST"
 done
