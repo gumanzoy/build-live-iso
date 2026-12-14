@@ -153,7 +153,7 @@ return 0
 }
 
 unmount_overlay() {
-local PIDS OK SIG NUM MNT DIR
+local PIDS OK SIG NUM LINK MNT DIR
 mountpoint -q "$PMPCHNDIR/usr" && { unmount_binds; OK=$?; } || OK=0
 if [ "$OK" -ne 0 ] && [ "$OK" -ne 100 ]; then
 	PIDS="$({ get_pmp_usr_proc_pids; get_dir_proc_pids "/usr"; } | sort -u)"
@@ -170,8 +170,18 @@ if [ "$OK" -ne 0 ] && [ "$OK" -ne 100 ]; then
 	done
 	[ "$OK" -eq 1 ] || unmount_overlay_fail "$PMPCHNDIR/usr"
 fi
-[ -f "$PMPCHNDIR"/pmp.file.link ] && xargs -r rm -f < "$PMPCHNDIR"/pmp.file.link
-[ -f "$PMPCHNDIR"/pmp.newlink ] && xargs -r rm -f < "$PMPCHNDIR"/pmp.newlink
+
+[ -f "$PMPCHNDIR"/pmp.file.link ] && while IFS= read -r LINK; do
+	[ -z "$LINK" ] && continue
+	[ ! -L "$LINK" ] && continue # do not remove files
+	rm -f "$LINK"
+done < "$PMPCHNDIR"/pmp.file.link
+
+[ -f "$PMPCHNDIR"/pmp.newlink ] && while IFS= read -r LINK; do
+	[ -z "$LINK" ] && continue
+	[ -e "$LINK" ] && continue # do not remove valid symlink
+	rm -f "$LINK"
+done < "$PMPCHNDIR"/pmp.newlink
 
 for MNT in /etc /opt "$PMPCHNDIR/usr"; do
 	if mountpoint -q "$MNT"; then
@@ -328,7 +338,7 @@ done
 }
 
 mount_binds() {
-local LST FBC
+local LST FBC DIR FILE LINK
 for LST in pmp.dir.bind pmp.newdir.bind pmp.file.bind pmp.overfile.bind pmp.newlink
 do [ -f "$PMPCHNDIR/$LST" ] && sort -u -o "$PMPCHNDIR/$LST" "$PMPCHNDIR/$LST"
 done
